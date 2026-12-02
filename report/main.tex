@@ -73,222 +73,433 @@ Network Security -- Ca' Foscari University of Venice, A.Y.\ 2025/2026}
 \label{sec:lab}
 % TODO (group): the lab shared by all experiments (docker/, cli/, shared-base/):
 % directory authorities, relays, exits, client, targets, Tor version.
-\section{(DRAFT TEMPORANEO, tutto da rivedre)Clearnet Correlation: Client Guard and Exit Relay}
+\section{Clearnet Correlation: Entry Guard and Exit Node}
 \label{sec:clearnet}
 % Author: Daniel Carpitella. Sources in experiments/clearnet-correlation/:
 % README.md for the design choices, clearnet_analysis.ipynb for the results.
-% Status: draft, to be reviewed.
 
 \subsection{Goal and Threat Model}
 \label{sec:clearnet-goal}
 
-When a Tor client contacts a server outside the Tor network, its traffic leaves
-the network at an exit relay. The Guard knows the address of the client but not
-the destination, while the Exit knows the destination but not the client. An
-observer that sees both sides can still try to link them by comparing the timing
-of the traffic. This end-to-end correlation is outside what Tor claims to
-prevent~\cite{dingledine2004tor}.
+When a Tor client connects to a server outside the Tor network, its traffic leaves
+the network at an exit node, and the server receives it from the IP address of the
+exit node. No relay knows both the IP address of the client and that of the
+server: the entry guard (the Guard) knows the client but not the
+server, and the exit node (the Exit) knows the server but not the client. By
+design, however, Tor is not secure against end-to-end attacks. An attacker that
+controls the first and the last link of a circuit, for example by owning both
+relays or as an ISP that sees both links, can correlate the two statistically by
+comparing the timing and the volume of the traffic, and so de-anonymize the
+client~\cite{dingledine2004tor}. 
 
-This experiment measures how well such an observer performs in our private
-network. The observer sees two links:
+The goal of the attacker is to understand that
+the client is communicating with the server through Tor. This experiment studies
+the core step of a passive end-to-end correlation attack in our private network:
+whether the traffic seen on the two links can be linked by its timing alone. It
+is not a full de-anonymization, there is only one client and one server, so the
+attacker never has to pick the right pair among many concurrent flows: we measure
+whether the two sides of each request are compatible in time, not whether the
+attacker could tell which client talks to which server. The experiment uses the
+same method as the onion experiment (Section~\ref{sec:onion}), so that the
+results of the two experiments can be compared.
+
+The attacker is passive: it intercepts the traffic of two links but does not
+modify it.
 \begin{itemize}
-    \item \textbf{Guard side:} the packets between the client and its Guard, on
-    the relay port 9001, encrypted with TLS;
-    \item \textbf{Exit side:} the packets between the Exit and the web server, in
-    plain HTTP on port 80.
+    \item \textbf{First link (Guard side):} between the client and its Guard, on
+    the relay port 9001. The traffic is multiply encrypted: TLS on the link, and
+    the encryption layers of the circuit inside it.
+    \item \textbf{Last link (Exit side):} between the Exit and the web server, on
+    port 80. Tor does not encrypt this link and the server uses plain HTTP, so the
+    traffic is in the clear.
 \end{itemize}
-The observer uses only the timestamp, the size and the direction of each packet.
-It decrypts nothing and has no access to the logs of the client or of the
-server: these logs are used only afterwards, to check which requests the
-observer has recognised. The experiment complements the onion one
-(Section~\ref{sec:onion}), where the observer watches the Guards of the client
-and of the onion service.
+Since the first link is encrypted, the attacker correlates the two links
+statistically: for each packet it uses only the timestamp, the size and the
+direction.
+
+The probability that the attack succeeds can be split into two factors:
+\[
+\Pr[\text{success}] = \Pr[\text{attacker sees both links}] \cdot
+\Pr[\text{correlation works} \mid \text{attacker sees both links}].
+\]
+The first factor depends on the size of the network and on how much of it the
+attacker controls, so a lab with 3 exit nodes cannot estimate it. The lab
+measures the second factor. The main analysis assumes an attacker that sees the
+Guard and the Exit actually used by each request.
+Section~\ref{sec:clearnet-visibility} then considers an attacker that controls a
+single Guard and a single Exit, and counts the requests that escape it (FRASE DA RIVEDERE).
 
 \subsection{Experimental Setup}
 \label{sec:clearnet-setup}
 
-\textbf{Target.} The lab of Section~\ref{sec:lab} is extended with a web server
-(Python \texttt{http.server}) on a separate Docker network. The Exits are the only
-relays attached to that network, so the client can reach the server only through
-Tor, and the server sees as TCP peer the address of the Exit that forwarded the
-request.
+\textbf{Network:} The experiment runs on the private network of
+Section~\ref{sec:lab}: 3 directory authorities, 5 relays, 3 exit nodes and one
+client, all running Tor 0.4.9.11 in Docker containers. Only the 3 exit
+nodes accept connections to port 80. All the containers run on the same host and
+share its clock, so the timestamps of the captures and of the client log can be
+compared directly.
 
-\textbf{Workload.} We ran 5 runs of 100 sequential requests each. The client
-fetches the same page, a file of 10\,000 random bytes, with \texttt{curl} through
-the SOCKS5 port of the Tor client. Between two requests it waits a random pause,
-uniform between 2 and 5\,s, as in the onion experiment; each run lasts about
-6 minutes. Each URL carries a unique request ID. The client records the start, the
-end and the outcome of each request, and the server log records the ID together
-with the address of the Exit. The page size follows from the burst threshold of
-the method (1000 bytes, Section~\ref{sec:clearnet-method}): the default test page
-of the lab, about 30 bytes, would produce no burst at all on the Exit side.
+\textbf{Target:} A web server (Python \texttt{http.server}) runs on a Docker network separate
+from the one of the Tor nodes and of the client. The exit nodes are the only relays
+attached to that network. The client can therefore reach the server only through
+Tor, and the server receives each request from the IP address of the Exit that
+forwarded it.
 
-\textbf{Client configuration.} The client keeps the default Tor configuration:
-Guards and Exits are not pinned and conflux is active. With conflux the client
-builds two circuits, called legs, that start from different Guards and end at the
-same Exit, and it can send traffic on either of them~\cite{alsabah2013path}. The
-recorded circuit events show linked conflux circuits in every run. Pinning the
-nodes would require a modified client (fixed entry and exit nodes, conflux
-disabled), which no longer behaves like a normal one. It is also not needed to
-measure the correlation: the actual-path analysis of
-Section~\ref{sec:clearnet-method} evaluates each request with the nodes it really
-used.
+\textbf{Workload:} We ran 5 runs of 100 sequential requests
+each. Each request downloads the same page, a file of 10\,000 random bytes, with
+\texttt{curl} through the SOCKS port of the Tor client. Between the end of a
+request and the start of the next one the client waits a random pause, uniform
+between 2 and 5\,s, as in the onion experiment. Each
+URL carries a unique request ID: the client logs the start, the end and the
+outcome of every request, and the server logs the ID together with the address
+of the Exit. The page is 10\,KB because the method ignores bursts smaller than
+1000 bytes (Section~\ref{sec:clearnet-method}): the default page of the server
+(\texttt{index.html}, about 30 bytes) would not produce any burst on the Exit side.
 
-\textbf{Capture.} During each run \texttt{tcpdump} captures the traffic of all the
-11 relays: on port 9001, and on the Exits also the traffic with the server. Each
-capture is exported with \texttt{tshark} to a table with timestamp, frame size,
-addresses and ports, and is cut to the interval from 5\,s before the first
-request to 5\,s after the last one. In parallel, the circuit and stream events of
-the client are recorded through its control port, as a cross-check of the paths.
+\textbf{Client configuration:} The client keeps the default configuration of Tor:
+we do not pin the Guard or the Exit, and conflux stays active. With
+conflux~\cite{alsabah2013path} the client builds two circuits, called legs, that
+start from different Guards and end at the same Exit. The Exit joins the two legs
+and talks to the server over a single TCP connection, so the path splits only
+between the client and the Exit.
 
-\textbf{Data check.} All 500 requests returned HTTP 200 to the client, and each
+We keep this configuration for two reasons: first, the experiment should measure
+the attack against a client as Tor runs it today. Conflux is on by default, and
+it decides how the traffic of a request is spread over the Guards, which is
+exactly what the attacker sees on the first link. Disabling it would hide an
+effect that matters for the attack (Section~\ref{sec:clearnet-visibility}). Second,
+not pinning the nodes costs no measurement: we capture on all relays and
+evaluate each request with the Guard and the Exit it really used
+(Section~\ref{sec:clearnet-method}). This is close to an experiment with pinned
+nodes, with one difference: with conflux, part of a request can travel on the
+other Guard. Section~\ref{sec:clearnet-visibility} reports these cases.
+% TODO: reference for "conflux is on by default" (since Tor 0.4.8: Tor proposal
+% 329 or release notes), here or in the Background if conflux is explained there.
+
+\textbf{Capture:} The nodes are not pinned, and new connections move to a new
+circuit every 10 minutes, so we do not know in advance which relays a request
+will cross. During each run \texttt{tcpdump} therefore captures
+the traffic of all 11 relays: the relay port 9001 on every relay, and on the
+exit nodes also the traffic with the server. Each capture is exported with
+\texttt{tshark} to a table with the timestamp, the frame size, the addresses and
+the ports of every packet. It is then cut to the interval from 5\,s before the
+first request to 5\,s after the last one. In parallel, the client records its
+circuit and stream events through its control port, as a cross-check of the
+paths. Each run is driven by the script \texttt{run\_clearnet.py}. It starts
+\texttt{tcpdump} on every relay and the circuit logger in the client, sends the
+100 requests, waits 5\,s, stops the captures and exports them. It also saves the
+server log and writes a summary of the run (\texttt{run\_info.json}) with the Tor
+version, the IP addresses of the nodes and the \texttt{tcpdump} counters
+(Appendix~\ref{app:reproducibility}).
+
+\textbf{Data check:} All 500 requests returned HTTP 200 to the client, and each
 request ID appears exactly once in the server log. \texttt{tcpdump} reported no
-dropped packet. All the analyses use the 500 requests confirmed by the server.
+dropped packets, and no capture is empty. All the analyses use these 500
+requests.
 
-\subsection{Correlation Method}
+\subsection{Correlation Method(valuta se al posto di questo mettere Analysi)}
 \label{sec:clearnet-method}
 
-The method and its parameters are the same as in the onion experiment
-(Section~\ref{sec:onion}), so that the two sets of numbers can be compared.
+The method and its parameters are those of the onion analysis
+(Section~\ref{sec:onion}), so that the two experiments can be compared. The
+attacker builds bursts on each link and pairs the bursts of the two links by
+their start time. The logs are used only afterwards, to check which requests the
+pairs cover.
 
-\begin{itemize}
-    \item \textbf{Bursts.} On each link, consecutive packets in the same direction
-    with gaps of at most 100\,ms form a burst. A packet in the opposite
-    direction closes the burst, pure TCP acknowledgements included. Bursts below
-    1000 bytes are discarded, and only the start time of a burst is used.
-    \item \textbf{Pairs.} Each Guard burst, in time order, is paired with the
-    closest unused Exit burst that starts within $\pm 50$\,ms. Each burst belongs
-    to at most one pair.
-    \item \textbf{Covered request.} A request is covered if the Guard burst of at
-    least one pair starts in $[t_s - 50\,\text{ms},\ t_e + 50\,\text{ms}]$, where
-    $t_s$ and $t_e$ are the start and the end of the request recorded by the
-    client. Seen from the client, a request lasts 25\,ms (median; 16--38\,ms
-    between the 5th and the 95th percentile).
-    \item \textbf{Control.} The Guard bursts of run $i$ are paired with the Exit
-    bursts of another run $j$, shifted so that the first requests of the two runs
-    coincide. No real pair can exist between different runs, so the result
-    measures the pairs that appear by chance. The control value of a run is the
-    mean over the other four runs.
-\end{itemize}
+\textbf{Bursts:} On each link, consecutive packets in the same direction, with
+gaps of at most 100\,ms, form a burst. A packet in the opposite direction closes
+the burst, pure TCP acknowledgements included. Bursts smaller than 1000 bytes are
+discarded, and of each burst only the start time is used. Single packets cannot
+be matched across the two links, because the Exit repacks the data: the same
+response crosses the first link as Tor cells of fixed size inside TLS and the
+last link as plain TCP segments, with different numbers and sizes of packets and
+the acknowledgements of two separate TCP connections. A burst follows instead a
+block of application data, such as a request or a response, that appears on
+both links with a similar start time and volume. The 1000-byte threshold removes 
+the many small bursts, such as acknowledgements and single cells, which mostly add pairs by
+chance.
 
-\textbf{Links.} On the Guard side we keep only the packets exchanged between the
-Guard and the client, and on the Exit side only those exchanged between the Exit
-and the server. The rest of the Guard traffic does not add information about the
-client. The Guard--middle link carries the same cells a few milliseconds apart,
-and the traffic of other circuits and of the directory forms bursts that cannot
-match the requests. The filter is within reach of a real observer, because the
-link of the client is the one that carries its address. It also removes the
-copies of packets of other hosts that the Docker bridge sometimes delivers to a
-capture. The onion analysis used all the traffic on port 9001 of the two Guards
-instead. Section~\ref{sec:clearnet-results} reports both variants.
+\textbf{Pairs:} Each Guard burst, in time order, is paired with the closest
+unused Exit burst that starts within $\pm 50$\,ms. Each burst belongs to at most
+one pair.
 
-\textbf{Actual path.} Each request is evaluated with the Guard and the Exit it
-really used. The Exit is the one whose address the server logged for the
+\textbf{Covered request:} A request is covered if the Guard burst of at least one
+pair starts in $[t_s - 50\,\text{ms},\ t_e + 50\,\text{ms}]$, where $t_s$ and
+$t_e$ are the start and the end of the request logged by the client. The
+50\,ms margins are those of the onion analysis.
+
+\textbf{Control:} A pair alone does not prove that its two bursts belong to the
+same request: with a burst every few seconds, two unrelated bursts can also
+start within 50\,ms by chance. The control measures how often this happens. It
+repeats the same pairing on two traces that cannot be related: the Guard bursts
+of run $i$ and the Exit bursts of another run $j$, shifted so that the first
+requests of the two runs coincide. Every pair found there is a pair by chance.
+The control value of run $i$ is the mean over the other four runs, and a result
+is meaningful only if it is well above its control.
+
+\textbf{Links analysed:} On the first link we keep only the packets between the
+Guard and the client, and on the last link only those between the Exit and the
+server. The rest of the Guard traffic adds no information about the client: the
+link between the Guard and the middle relay carries the same cells a few
+milliseconds later, and the traffic of other circuits and of the directory forms
+bursts that cannot match the requests. The filter is within reach of the
+attacker, because the link of the client is the one that carries its IP address.
+It also removes the copies of packets of other hosts that the Docker bridge
+sometimes delivers to a capture. 
+
+\textbf{Actual path (SEZIONE DA RIVEDERE):} Each request is evaluated with the Guard and the Exit it
+really used. The Exit is the one whose IP address the server logged for the
 request. The Guard is the relay that exchanged the most bytes with the client
-during the request. The Guard is taken from the captures rather than from the
-client log, because with conflux the client log names only one of the two legs.
-For every Guard--Exit combination used in a run the two traces are paired, and a
-request counts as covered only by pairs of its own combination. This is the
-measure that an experiment with pinned nodes would give. It describes an observer
-that controls the Guard and the Exit of every request. An observer that controls
-a single Guard and a single Exit is discussed in
-Section~\ref{sec:clearnet-visibility}.
+during the request. It comes from the captures and not from the circuit and stream events of the
+client. With conflux, these events name only one leg of the pair, while the
+data of a request can travel on either leg: in our runs the events always name \texttt{daythqtcja}, but 276 of the
+500 responses crossed \texttt{dasikrbniw}. For each Guard--Exit combination
+used in a run, the traces of the two nodes over the whole run are paired, and a
+request counts as covered only by pairs of its own combination. In the control,
+the Guard trace is paired with the trace of the same Exit in run $j$. If that
+Exit had not been used in run $j$, its trace would be empty and the control would
+be zero by construction. This does not happen here, because all the requests
+used the same Exit.
 
-\subsection{Results Comparable with the Onion Experiment}
+\subsection{Results and Analysis}
 \label{sec:clearnet-results}
 
-\textbf{Paths.} All 500 requests left the network through the same Exit. The
-response of each request crossed one of two Guards, the two legs of conflux, and
-the split changes from run to run (Table~\ref{tab:clearnet-guards}). In the lab
-both Guards are directory authorities, which also act as relays.
+\textbf{Paths:} All 500 requests left the network through the same Exit,
+\texttt{exitvaqtnywn} (Section~\ref{sec:clearnet-limits} explains why). The
+response of each request crossed one of the two Guards of the conflux legs,
+\texttt{dasikrbniw} or \texttt{daythqtcja}. How the responses divide between
+the two Guards changes from run to run, for example \texttt{dasikrbniw} carried 94 responses
+out of 100 in run 1 and none in run 3, where all of them crossed
+\texttt{daythqtcja} (Table~\ref{tab:clearnet-runs}).
+Section~\ref{sec:clearnet-visibility} discusses why.
 
 \begin{table}[htb]
 \centering
-\caption{Requests per Guard in the actual-path analysis. All requests used the same Exit.}
-\label{tab:clearnet-guards}
-\begin{tabular}{lrrrrr}
+\small
+\caption{Actual-path analysis per run. Control values in parentheses. D and Y
+are the two Guards, \texttt{dasikrbniw} and \texttt{daythqtcja}.}
+\label{tab:clearnet-runs}
+\begin{tabular}{lcccc}
 \toprule
-Guard & Run 1 & Run 2 & Run 3 & Run 4 & Run 5 \\
+Run & Responses via D / Y & Requests covered & Guard bursts paired & Exit bursts paired \\
 \midrule
-\texttt{dasikrbniw} & 94 & 49 & 0 & 58 & 75 \\
-\texttt{daythqtcja} & 6 & 51 & 100 & 42 & 25 \\
+1 & 94 / 6   & 100\% (5.0\%) & 66.5\% of 260 (3.4\%)  & 86.5\% of 200 (4.4\%) \\
+2 & 49 / 51  & 100\% (5.2\%) & 78.0\% of 200 (4.8\%)  & 78.0\% of 200 (4.8\%) \\
+3 & 0 / 100  & 100\% (3.2\%) & 100.0\% of 147 (2.7\%) & 73.9\% of 199 (2.0\%) \\
+4 & 58 / 42  & 100\% (3.5\%) & 90.9\% of 186 (3.2\%)  & 84.5\% of 200 (3.0\%) \\
+5 & 75 / 25  & 100\% (3.5\%) & 83.9\% of 193 (3.1\%)  & 81.4\% of 199 (3.0\%) \\
+\midrule
+All & 276 / 224 & 100\% (4.1\%) & 81.8\% of 986 (3.5\%) & 80.9\% of 998 (3.4\%) \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\textbf{Correlation.} Figure~\ref{fig:clearnet-actual} shows the result per run,
-and Table~\ref{tab:clearnet-comparison} the totals. Every request is covered:
-500 out of 500, against 4.1\% in the control. When the observer watches the
-Guard and the Exit that a request really used, timing alone links the two sides
-of every request.
+\textbf{Requests:} Every request is covered: 500 out of 500, against 4.1\% in
+the control. An attacker that sees the Guard and the Exit used by a request links
+the two sides of every request by timing alone. This holds in our private
+network, with one client, one server and latencies of a few milliseconds.
 
-On the bursts, 81.8\% of the 986 Guard bursts find a partner, against 3.5\% by
-chance; on the Exit side 80.9\% of 998 bursts, against 3.4\%. All the Guard
-bursts left without a partner fall inside a request and go from the Guard to the
-client, so they are pieces of a response. The same response splits into more
-bursts on the Guard side than on the Exit side: in run 1, the 94 responses that
-crossed \texttt{dasikrbniw} form 249 bursts on its link with the client, while
-each response forms 2 bursts on the Exit link. Since the pairing is one-to-one,
-the extra pieces remain without a partner.
+\textbf{Bursts:} 81.8\% of the 986 Guard bursts and 80.9\% of the 998 Exit
+bursts are paired, that is, they belong to a pair, against 3.5\% and 3.4\% in
+the control. The unpaired bursts do not come from unrelated traffic: those on the
+Guard side all fall inside a request and go from the Guard to the client, so they are pieces of a
+response. The two links split the same response into a different number of
+bursts, mostly because every TCP acknowledgement in the opposite direction closes
+a burst (Section~\ref{sec:clearnet-acks}).
+% Verified in notebook B.3: without ACKs the unpaired Guard bursts drop from 179
+% (18.2% of 986) to 25 (3.6% of 700), Exit bursts from 998 to 500.
+On the last link a response forms
+on average 2 bursts (998 for 500 responses), because an acknowledgement of the
+Exit in the middle of the response closes the first burst.
 
-\begin{figure}[htb]
-\centering
-\includegraphics[width=\linewidth]{../experiments/clearnet-correlation/figures/a1_actual_path.pdf}
-\caption{Actual-path analysis, per run: requests covered and Guard bursts with a
-partner, for the real data and for the cross-run control.}
-\label{fig:clearnet-actual}
-\end{figure}
+On the first link it depends on the Guard: in run 1 the 94
+responses that crossed \texttt{dasikrbniw} form 249 bursts, while in run 3 the
+100 responses that crossed \texttt{daythqtcja} form 147. Since each burst belongs
+to at most one pair, the extra bursts remain unpaired: on the Guard side in run 1 (66.5\% paired), on the Exit side in run 3
+(73.9\%). One pair is enough to cover a request, so the share of paired bursts
+says more about how the traffic is split than about the success of the attack.
 
-\begin{table}[htb]
-\centering
-\caption{Totals over the 5 runs. Control values in parentheses. Onion values from
-Section~\ref{sec:onion}.}
-\label{tab:clearnet-comparison}
-\begin{tabular}{lrrr}
-\toprule
- & Clearnet & Clearnet & Onion \\
- & Guard--client link & all Guard traffic & two Guards \\
-\midrule
-Guard bursts with a partner & 81.8\% of 986 (3.5\%) & 48.8\% of 2756 (2.0\%) & 54.8\% of 1405 (2.4\%) \\
-Requests covered & 500/500 (4.1\%) & 500/500 (4.1\%) & 429/500 (3.1\%) \\
-\bottomrule
-\end{tabular}
-\end{table}
+\textbf{All the Guard traffic:} The onion analysis keeps all the traffic on port
+9001 of the Guards. Repeated in that way, our analysis finds 2.8 times as many
+Guard bursts (2756), and the share of paired Guard bursts drops from 81.8\% to
+48.8\% (control 2.0\%). Request coverage does not change (500/500, control
+4.1\%), and every Exit burst is now paired, since the Guard capture also
+contains the response on the links with other relays.
+% Verified in notebook B.4: 824 of the 998 Exit bursts pair only with Guard bursts
+% on links with other relays (control 4.2%): the middle relays, but also the Exit
+% and the other Guard, because in some conflux sets one Guard is also the middle
+% relay of the other leg (e.g. daythqtcja -> dasikrbniw -> exitvaqtnywn).
 
-\textbf{Comparison with the onion experiment.} With all the Guard traffic, as in
-the onion analysis, the Guard capture holds 2.8 times as many bursts and the
-share of paired Guard bursts drops from 81.8\% to 48.8\%. Request coverage does
-not change. Computed in the same way, the share of paired bursts is close to the
-onion one (48.8\% against 54.8\%), with a similar control. Request coverage is
-higher than in the onion experiment, 100\% against 85.8\%. In the onion
-experiment the uncovered requests are explained by the 1000-byte threshold
-applied to a page of a few bytes, while here the page is 10\,KB. The difference
-therefore reflects the page more than the scenario.
+% Comparison with the onion experiment (table and paragraph) removed; the
+% totals are in the notebook, part A, if the group wants a common comparison.
 
-The two experiments also differ in the observed links (Guard--client and
-Exit--server here, two Guards in the onion case). They differ in the nodes as
-well: here each request is evaluated with the nodes it actually used, while the
-onion analysis watched two fixed Guards. As in the onion experiment, there is
-only one client and one server. The figures show that the two sides are linked in
-time, not that the observer could pick the right pair among many concurrent
-flows.
-
-\subsection{Observed Nodes and Visibility}
+\subsection{Observed Nodes, Visibility and Conflux}
 \label{sec:clearnet-visibility}
-% TODO: notebook, part B (attacker that controls one Guard and one Exit).
 
-\subsection{Effect of Conflux}
-\label{sec:clearnet-conflux}
-% TODO: notebook, part B.
+The actual-path analysis of Section~\ref{sec:clearnet-results} and the analysis of
+this section answer two different questions:
+\begin{itemize}
+    \item \textbf{Actual path:} does the correlation work when the attacker
+    watches the right relays? Each request is evaluated with the Guard and the
+    Exit it really used, so this is the second factor of the equation in
+    Section~\ref{sec:clearnet-goal}. Because of conflux, the requests of the
+    client cross two Guards, so this attacker must watch both of them.
+    \item \textbf{Observed nodes:} how many requests does an attacker that owns
+    only one Guard and one Exit see and link? With conflux, owning one of the two
+    Guards of the client is not enough to see all its traffic.
+\end{itemize}
+We deliberately give the attacker the best relays it could own: in each run, the
+relay that exchanged the most bytes with the client (the observed Guard) and the
+exit node that exchanged the most bytes with the server (the observed Exit). A
+real attacker cannot pick them after the run, knowing the paths, so the results
+are the most favourable case for this attacker. With respect to
+Section~\ref{sec:clearnet-results}, only the bursts of these two traces are
+paired, so a request whose traffic crossed the other Guard can no longer be
+covered.
+
+\textbf{Observable requests:} To separate the requests that the attacker could
+not see from those that it saw but could not link, a request is observable if it
+crossed both observed relays: the server logged the observed Exit for it, and
+the observed Guard exchanged with the client at least one frame carrying data
+(a Tor cell) during the request. Frames of 100 bytes or more count as data;
+pure TCP acknowledgements (72 or 80 bytes) do not, because they do not show that
+the request crossed that Guard. This rule is used only to decide which requests
+are observable: the bursts are still built with the acknowledgements, as in
+Section~\ref{sec:clearnet-results}. The control is computed as before, with the
+trace of the observed Exit of the other run.
+
+\begin{table}[htb]
+\centering
+\small
+\caption{Observed-nodes analysis per run, out of 100 requests. Control values in
+parentheses, as a share of the requests. D and Y as in
+Table~\ref{tab:clearnet-runs}. The last column is discussed in
+Section~\ref{sec:clearnet-acks}.}
+\label{tab:clearnet-observed}
+\begin{tabular}{lccccc}
+\toprule
+Run & Observed Guard & Observable & Covered & Observable, not covered & Covered, no ACKs \\
+\midrule
+1 & D & 94  & 94 (3.8\%)  & 0  & 93 (3.5\%) \\
+2 & Y & 100 & 51 (1.5\%)  & 49 & 100 (5.0\%) \\
+3 & Y & 100 & 100 (3.2\%) & 0  & 100 (3.0\%) \\
+4 & D & 70  & 58 (1.0\%)  & 12 & 70 (0.8\%) \\
+5 & D & 99  & 75 (3.0\%)  & 24 & 99 (3.5\%) \\
+\midrule
+All & & 463 & 378 (2.5\%) & 85 & 462 (3.2\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Results:} The observed Exit is always \texttt{exitvaqtnywn}, and the
+observed Guard is the one that carried most responses in the run
+(Table~\ref{tab:clearnet-observed}). 463 of the 500 requests are observable
+(92.6\%): the other 37 exchanged no data with the observed Guard, because all
+their traffic crossed the other Guard. 378 requests are covered (75.6\%, control
+2.5\%), that is 81.6\% of the observable ones (control 2.7\%). In each run the
+covered requests are as many as the responses that crossed the observed Guard,
+and all the 85 observable requests that are not covered had their response on
+the other Guard.
+
+\textbf{Effect of conflux:} 183 of the 500 requests exchanged data with both
+Guards. In all of them the traffic on the second Guard starts before the
+response, and in 176 it goes only from the client to the Guard: the request leaves on one leg and the response returns on the
+other. An attacker on the Guard of the request sees only the request, in our runs the Guard
+always acknowledged the first packet before the second one arrived, so the two
+packets formed two separate bursts below
+1000 bytes, which cannot be paired. The correlation never failed on a response
+that crossed the observed Guard: the requests that the attacker loses are those
+whose response conflux sent through the other Guard. Owning one of the two
+entry guards of the client, the attacker covers between 51 and 100 of the 100
+requests of a run.
+
+\textbf{Why the split changes:} The Guard that carries the responses changes from
+run to run: \texttt{dasikrbniw} carried between 0 and 94 of the 100 responses
+(Table~\ref{tab:clearnet-runs}). One could think that the cause is circuit
+rotation, since Tor replaces its circuits after 10 minutes of use. The circuit
+events do show new circuits in four of the five runs, but only the middle relays
+changed: the two Guards and the Exit stayed the same, as in the real network,
+where a client keeps its entry guards for months. The split therefore depends
+only on the leg that conflux chooses for the responses. We did not study how this
+choice is made.
 
 \subsection{Sensitivity to TCP Acknowledgements}
 \label{sec:clearnet-acks}
-% TODO: notebook, part B.
 
-\subsection{Limitations}
+The burst definition of the onion analysis closes a burst at every packet in the
+opposite direction, including pure TCP acknowledgements (frames of 72 or 80 bytes
+without data). How many acknowledgements appear depends on the two TCP
+connections and on how the packets are captured
+(Section~\ref{sec:clearnet-limits}), not on the data the attacker wants to
+follow. We therefore repeat both analyses (actual path, Section~\ref{sec:clearnet-results}, and observed nodes, Section~\ref{sec:clearnet-visibility}) after removing the frames below
+100 bytes, before building the bursts. The main analysis keeps the
+acknowledgements, for comparability with the onion experiment.
+
+\textbf{Actual path:} Without acknowledgements every response forms exactly one
+burst on the last link (500 instead of 998), and the Guard bursts drop from 986
+to 700. The unpaired Guard bursts drop from 179 (18.2\%) to 25
+(3.6\%), so the acknowledgements cause most of them
+(Section~\ref{sec:clearnet-results}). Request coverage does not change: without
+acknowledgements 499 of the 500 requests are still covered, against 500 of 500
+with them (Table~\ref{tab:clearnet-runs}), and the control is 3.9\% of the
+requests. The request lost is a side effect of merging the bursts: unrelated
+traffic just before a response can join its burst and move its start outside
+the 50\,ms window.
+
+\textbf{Observed nodes:} Covered requests rise from 378 to 462 (control 3.2\%),
+and the observable requests that are not covered drop from 85 to 1
+(Table~\ref{tab:clearnet-observed}). These are the requests whose response
+crossed the other Guard (Section~\ref{sec:clearnet-visibility}). With the
+acknowledgements, the observed Guard saw their request as two bursts below
+1000 bytes. Without them, the two packets of the request form one burst of
+1216 bytes, above the threshold, which pairs with the response on the Exit. Each
+extra pair therefore joins two different parts of the same exchange, the request
+on the Guard and the response on the Exit, whereas the pairs of
+Section~\ref{sec:clearnet-results} join the same response seen on both links.
+The main result of Section~\ref{sec:clearnet-results} does not change: on the
+actual path, 500 requests are covered with acknowledgements and 499 without.
+
+\subsection{Limitations and Conclusions}
 \label{sec:clearnet-limits}
-% TODO: 3 exits only; latency of a few milliseconds; packets not segmented between
-% containers (offloading). See the README, "Dopo i run".
+
+\textbf{One client and one server:} The attacker never has to find the right pair
+among many concurrent flows (Section~\ref{sec:clearnet-goal}), so the experiment
+measures whether the two links are compatible in time, not a full
+de-anonymization.
+
+\textbf{Latency and traffic:} All the containers run on the same host, so the
+latency between the two links is a few milliseconds and almost constant, and
+there is no traffic of other users. The $\pm 50$\,ms window works because of this, and it also lets
+the request seen on the Guard pair with the response seen on the Exit
+(Section~\ref{sec:clearnet-acks}). On the real network the latency is higher
+and changes from packet to packet, so the attacker would need a wider window, which also lets more pairs
+form by chance with the traffic of other users. Our results are therefore
+favourable to the attacker.
+
+\textbf{Packets between containers:} On a real link, TCP data travels in
+segments of at most about 1500 bytes. The kernel leaves the splitting of large
+blocks of data to the last moment, usually to the network card (segmentation
+offload). Between containers on the same host there is no physical network card,
+and the blocks are never split. With fewer packets there are fewer acknowledgements, so a real link
+would split the same response into more bursts
+(Section~\ref{sec:clearnet-results}).
+% TODO: cite a source for segmentation offload (e.g. the Wireshark docs).
+
+\textbf{Small network:} With 3 exit nodes, the share of observable requests
+(Section~\ref{sec:clearnet-visibility}) describes our network, not the real one.
+Moreover, all 500 requests used the same Exit: conflux builds its legs only with
+relays that have the Stable flag, and \texttt{exitvaqtnywn} was the only exit
+node accepting port 80 with that flag. The data therefore never show a change of
+Exit, which on the real network would usually happen at every circuit rotation.
+
+\textbf{Conclusions:} In our private network, an attacker that watches the Guard
+and the Exit used by each request links all 500 requests by timing alone..
+Conflux is what limits a more realistic attacker: owning one of the two entry
+guards of the client and the Exit, it covers 378 of the 500 requests (between 51
+and 100 per run), and every request it loses had its response on the other
+Guard. Since the conditions of our network favour the attacker, these numbers do
+not estimate the success of the attack on the real Tor network.
+
 \section{Onion Service Correlation}
 \label{sec:onion}
 % TODO (Elena Pozzebon): experiments/onion-correlation/.
