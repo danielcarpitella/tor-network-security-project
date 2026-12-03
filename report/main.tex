@@ -127,7 +127,7 @@ attacker controls, so a lab with 3 exit nodes cannot estimate it. The lab
 measures the second factor. The main analysis assumes an attacker that sees the
 Guard and the Exit actually used by each request.
 Section~\ref{sec:clearnet-visibility} then considers an attacker that controls a
-single Guard and a single Exit, and counts the requests that escape it (FRASE DA RIVEDERE).
+single Guard and a single Exit, and counts the requests that escape it.
 
 \subsection{Experimental Setup}
 \label{sec:clearnet-setup}
@@ -197,7 +197,7 @@ request ID appears exactly once in the server log. \texttt{tcpdump} reported no
 dropped packets, and no capture is empty. All the analyses use these 500
 requests.
 
-\subsection{Correlation Method(valuta se al posto di questo mettere Analysi)}
+\subsection{Correlation Method}
 \label{sec:clearnet-method}
 
 The method and its parameters are those of the onion analysis
@@ -247,15 +247,21 @@ attacker, because the link of the client is the one that carries its IP address.
 It also removes the copies of packets of other hosts that the Docker bridge
 sometimes delivers to a capture. 
 
-\textbf{Actual path (SEZIONE DA RIVEDERE):} Each request is evaluated with the Guard and the Exit it
-really used. The Exit is the one whose IP address the server logged for the
-request. The Guard is the relay that exchanged the most bytes with the client
+\textbf{Actual path:} Each request is evaluated with the Guard and the Exit it
+really used, as if the attacker always watched the right relays;
+Section~\ref{sec:clearnet-visibility} considers instead an attacker that watches
+fixed relays. The Exit is the one whose IP address the server logged for the
+request. With conflux a request can exchange data with both Guards,
+so we define its Guard as the relay that exchanged the most bytes with the client
 during the request. It comes from the captures and not from the circuit and stream events of the
 client. With conflux, these events name only one leg of the pair, while the
 data of a request can travel on either leg: in our runs the events always name \texttt{daythqtcja}, but 276 of the
 500 responses crossed \texttt{dasikrbniw}. For each Guard--Exit combination
-used in a run, the traces of the two nodes over the whole run are paired, and a
-request counts as covered only by pairs of its own combination. In the control,
+used in a run, the traces of the two nodes over the whole run are paired. A
+request is then checked only against the pairs of the Guard and the Exit it used:
+for example, a request that crossed \texttt{dasikrbniw} is covered only by pairs
+between \texttt{dasikrbniw} and the Exit, not by pairs between the other Guard,
+\texttt{daythqtcja}, and the Exit. In the control,
 the Guard trace is paired with the trace of the same Exit in run $j$. If that
 Exit had not been used in run $j$, its trace would be empty and the control would
 be zero by construction. This does not happen here, because all the requests
