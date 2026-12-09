@@ -1,0 +1,269 @@
+\section{Onion Service Correlation}
+\label{sec:onion}
+% Author: Elena Pozzebon. Sources in experiments/onion-correlation/:
+% run_onion.py (automatic capture), traffic_generator.py, circuit_logger.py and
+% onion_analysis_10kb.ipynb (all results); the first runs with the 20-byte page
+% (run_01-run_05) are kept as a page-size comparison.
+
+\subsection{Goal and Threat Model}
+\label{sec:onion-goal}
+
+An onion service is not reached through an exit node. The client and the service
+each build their own circuit to the same relay, the rendezvous point, and the two
+circuits are joined there~\cite{dingledine2004tor}. Neither side learns the IP
+address of the other: the client only talks to its entry guard (the Guard), and
+the service only talks to its own Guard. As in the clearnet case, however, Tor
+does not protect against an attacker that observes both ends of a communication
+and compares the timing and the volume of the traffic~\cite{dingledine2004tor}.
+For an onion service the two ends are the Guard of the client and the Guard of the
+service.
+
+The goal of the attacker is to understand that a client is communicating with a
+given onion service. This experiment measures the core step of a passive
+end-to-end attack in our private network: whether the traffic seen at the two
+Guards can be linked by its timing alone. As in the clearnet experiment
+(Section~\ref{sec:clearnet-goal}), there is only one client and one service, so
+the attacker never has to pick the right pair among many concurrent flows. We
+measure whether the two sides of each request are compatible in time, not whether
+the attacker could tell which client talks to which service.
+
+The attacker is passive: it observes the relay port 9001 of the Guard of the
+client and of the Guard of the service and does not modify the traffic. Both links
+are encrypted, so for each packet the attacker uses only the timestamp, the size
+and the direction. As in Section~\ref{sec:clearnet-goal}, the probability of
+success splits into the probability that the attacker sees both Guards, which
+depends on the size of the network and on how much of it the attacker controls,
+and the probability that the correlation works once both Guards are observed. The
+lab measures only the second factor, and assumes an attacker that observes the two
+Guards actually used.
+
+\subsection{Experimental Setup}
+\label{sec:onion-setup}
+
+\textbf{Network:} The experiment runs on the private network of
+Section~\ref{sec:lab}: 3 directory authorities, 5 relays, 3 exit nodes, one client
+and one onion service, in Docker containers on the same host. All the containers
+share the clock of the host, so the timestamps of the captures and of the client
+log can be compared directly.
+
+\textbf{Onion service:} The service container runs a Python \texttt{http.server}
+on \texttt{127.0.0.1:80}, published as onion port 80. It serves a file of 10\,000
+random bytes, the same size as the page of the clearnet experiment
+(Section~\ref{sec:clearnet-setup}), and writes an access log.
+
+\textbf{Workload:} We ran 5 runs of 100 sequential requests each (run 6 to run 10),
+sent by the script \texttt{traffic\_generator.py} through the SOCKS port of the Tor
+client, with a 30\,s timeout. Between two requests the client waits a random pause,
+uniform between 2 and 5\,s, so a run lasts about 6 minutes. Every request carries
+a unique ID in the query string (for example \texttt{page.bin?id=run\_06\_001}),
+and the same ID is written in the server log. All the 500 requests returned HTTP
+200 and all the 500 IDs are in the server logs. The five runs are started and
+checked by one script, \texttt{run\_onion.py}.
+
+\textbf{Capture:} During each run \texttt{tcpdump} captures the port 9001 on all
+11 Tor nodes (directory authorities, relays and exit nodes), as in the clearnet
+experiment. Each capture is cut to the interval from 5\,s before the first request
+to 5\,s after the last one and exported with \texttt{tshark}. The script also logs
+the circuit, stream and connection events of the client and of the service from
+their Tor control port.
+
+\textbf{Guards:} The Guards are not pinned. For every run the script takes as Guard
+of the client the node that exchanges most bytes with the client, and as Guard of
+the service the node that exchanges most bytes with the service. In all five runs
+the Guard of the client is the relay \texttt{relaysgufrlnh} (1.44 to 1.52\,MB with
+the client) and the Guard of the service is the directory authority
+\texttt{daiikweosm} (1.45 to 1.65\,MB with the service). The two nodes are
+different, and no other node exchanges more than 60\,kB with the client or more
+than 45\,kB with the service, except for the Guard itself.
+
+\subsection{Correlation Method}
+\label{sec:onion-method}
+
+The method is the one described in Section~\ref{sec:clearnet-method}: bursts of
+consecutive packets in the same direction with gaps of at most 100\,ms, bursts
+smaller than 1000 bytes discarded, only the start time of a burst used, one-to-one
+pairing of each client burst with the closest unused service burst that starts
+within $\pm 50$\,ms, request covered if the client burst of at least one pair starts
+in $[t_s - 50\,\text{ms},\ t_e + 50\,\text{ms}]$, where $t_s$ and $t_e$ are the
+start and the end of the request. Two controls are used: the bursts of the service
+Guard of another run, shifted so that the first requests of the two runs coincide
+(mean over the other four runs), and the bursts of the same run shifted by 10 to
+50\,s.
+
+\textbf{Links analysed:} As in the main analysis of the clearnet experiment, we use
+only the link between each Guard and its endpoint: the packets between the Guard of
+the client and the client, and between the Guard of the service and the service.
+The packets that the two Guards may exchange with each other, which would appear
+with the same timestamps in both captures, are therefore not used. The variant
+with all the traffic of the two Guards is reported in
+Section~\ref{sec:onion-sensitivity}.
+
+\subsection{Results and Analysis}
+\label{sec:onion-results}
+
+\begin{table}[htb]
+\centering
+\small
+\caption{Onion analysis per run, window $\pm 50$\,ms, link between each Guard and its
+endpoint. Cross-run control in parentheses.}
+\label{tab:onion-runs}
+\begin{tabular}{lccc}
+\toprule
+Run & Client Guard bursts & Bursts paired & Requests covered \\
+\midrule
+6 & 130 & 87.7\% (1.9\%) & 100\% (2.0\%) \\
+7 & 147 & 85.0\% (2.0\%) & 100\% (3.0\%) \\
+8 & 145 & 88.3\% (2.9\%) & 94\% (3.8\%) \\
+9 & 200 & 78.0\% (3.5\%) & 97\% (5.8\%) \\
+10 & 173 & 87.3\% (2.6\%) & 100\% (3.0\%) \\
+\midrule
+All & 795 & 84.8\% (2.6\%) & 98.2\% (3.5\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Requests:} 491 of the 500 requests are covered (98.2\%), against 3.5\% in the
+control (Table~\ref{tab:onion-runs}). In every run between 94 and 100 of the 100
+requests are covered, against 2.0\% to 5.8\% in the control. An attacker that
+watches the Guard of the client and the Guard of the service links the two sides of
+almost every request by timing alone. This holds in our private network, with one
+client, one service and latencies of a few milliseconds.
+
+\textbf{Bursts:} 84.8\% of the 795 bursts of the client Guard are paired, against
+2.6\% in the cross-run control (mean of the five runs), about 33 times more. Shifting
+the service trace of the same run by 10 to 50\,s gives 2.2\% of paired bursts and
+2.8\% of covered requests. The share of paired bursts goes from 78.0\% in run 9
+to 88.3\% in run 8, always far above the controls.
+
+\textbf{Requests that are not covered:} 9 requests have no pair: 6 in run 8
+(requests 30, 35, 38, 64, 77 and 100) and 3 in run 9 (19, 26 and 30). For all of
+them the largest burst of the service Guard in the request window is 4142 bytes,
+so the size threshold is not the reason. We did not find the cause: the identical
+size suggests a fixed pattern of packets and not the 10\,KB response, but we did
+not check this on the packets. With a tolerance of 0.1\,s all the 500 requests are
+covered (Table~\ref{tab:onion-sens}).
+
+\textbf{Run 9:} This run has the most bursts at the client Guard (200 for 100
+requests, against 130 to 173 in the others) and the lowest share of paired bursts.
+The log of the client control port shows two moments of circuit activity that the
+other requests do not need: at about 55\,s after the start of the run Tor launches
+several circuits of type \texttt{CONFLUX\_UNLINKED}, which fail or are closed within
+a few hundred milliseconds, and at about 117\,s it launches new circuits again,
+destroys the rendezvous circuit used so far and builds a new one. The 100 requests
+use two rendezvous circuits, one for the first 34 and one for the last 66. This
+background activity is consistent with additional bursts at the client Guard, but
+we did not match single bursts with single circuit events. The log was read for
+run 9 only.
+
+\subsection{Sensitivity and Robustness}
+\label{sec:onion-sensitivity}
+
+\begin{table}[htb]
+\centering
+\small
+\caption{Effect of the traffic used and of the removal of small frames, pooled over
+the five runs, window $\pm 50$\,ms. ``Control'' is the share of requests covered
+with the cross-run control.}
+\label{tab:onion-window}
+\begin{tabular}{lccc}
+\toprule
+Variant & Paired & Covered & Control \\
+\midrule
+Guard--endpoint link (main) & 84.8\% & 98.2\% & 3.5\% \\
+Link, frames $<100$\,B removed & 86.8\% & 100.0\% & 3.1\% \\
+All Guard traffic & 90.8\% & 100.0\% & 7.0\% \\
+All Guard traffic, frames $<100$\,B removed & 89.2\% & 100.0\% & 6.8\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Variants:} Removing the frames smaller than 100 bytes (mostly TCP
+acknowledgements) changes the result very little. Using all the traffic of the two
+Guards, and not only the link with the endpoint, raises the pairs and the control
+(7.0\% instead of 3.5\%), because the packets exchanged between the Guards, and the
+traffic with other relays, appear in both captures (Table~\ref{tab:onion-window}).
+In a short test run before the five runs, the client Guard and the service Guard
+exchanged the whole payload directly (about 173\,kB), so they are neighbours on the
+rendezvous circuit; we did not repeat this check on the five runs. This is why the
+main analysis uses only the link with the endpoint.
+
+\begin{table}[htb]
+\centering
+\small
+\caption{Requests covered / control (cross-run), pooled over the five runs, by
+pairing window and minimum burst size.}
+\label{tab:onion-sens}
+\begin{tabular}{rccc}
+\toprule
+Minimum size (bytes) & $\pm 20$\,ms & $\pm 50$\,ms & $\pm 100$\,ms \\
+\midrule
+500 & 100.0\% / 4.4\% & 100.0\% / 6.6\% & 100.0\% / 10.2\% \\
+1000 & 82.0\% / 1.2\% & 98.2\% / 3.5\% & 100.0\% / 6.1\% \\
+2000 & 78.6\% / 1.2\% & 95.6\% / 3.4\% & 100.0\% / 6.0\% \\
+5000 & 61.4\% / 0.5\% & 61.4\% / 1.6\% & 61.4\% / 3.4\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Window and burst size:} With a window of $\pm 20$\,ms the coverage falls to
+82.0\%, so the timing precision matters; with $\pm 100$\,ms all the requests are
+covered and the control is 6.1\%. The control grows with the window, as expected.
+The coverage does not change for a threshold between 500 and 1000 bytes and falls
+above 2000 bytes: with 5000 bytes only 61.4\% of the requests are covered, which
+shows that the response of a 10\,KB page arrives at the service Guard in bursts of
+less than 5000 bytes. We keep 1000 bytes, as in the clearnet experiment.
+
+\textbf{Page size:} The first five runs (run 1 to 5) used a page of about 20 bytes.
+Those runs covered 429 of 500 requests (85.8\%, control 3.1\%) and paired 54.8\%
+of the bursts (control 2.4\%), with a large difference between runs (82\% to 90\%
+of requests, 29\% to 93\% of bursts). The 71 requests not covered had no burst of at
+least 1000 bytes at the service Guard, because a small page cannot produce one. With
+the 10\,KB page the result is higher and much more stable. Those first runs also
+captured only two relays, chosen in advance, and not all the nodes, so we use them
+only for this comparison.
+
+\subsection{Limitations and Conclusions}
+\label{sec:onion-limits}
+
+\textbf{One client and one service:} The attacker never has to find the right pair
+among many concurrent flows (Section~\ref{sec:onion-goal}), so the experiment
+shows that a correlation exists, not that an attacker could tell which client talks
+to which service.
+
+\textbf{Latency and traffic:} All the containers run on the same host and share its
+clock, so the latency between the two Guards is a few milliseconds and there is no
+traffic of other users. The $\pm 50$\,ms window works because of this. On the real
+network the latency is higher and variable, the attacker would need a wider window,
+and more pairs would form by chance. Our results are therefore favourable to the
+attacker.
+
+\textbf{Choices and ground truth:} The threshold of 1000 bytes and the window were
+chosen by hand. The percentages are timing statistics, not precision or recall, and
+the ground truth is known for requests and not for single bursts.
+
+\textbf{Small network:} The Guard of the service is a directory authority, and the
+Guard of the client is the same relay in all the runs. With 11 nodes, the same node
+can appear in several positions of the circuits, and the Guards are neighbours on
+the circuit. This would be much rarer on the real network. The Guards were also the
+same in all five runs, so we cannot say how the result changes with other Guards.
+
+\textbf{Open points:} We did not explain the 9 requests that are not covered, and
+we read the circuit log for run 9 only.
+
+\textbf{Comparison with the clearnet experiment:} The two experiments now use the same
+page size, a unique request ID, the same capture of all the nodes, the same window
+and the same method. Section~\ref{sec:clearnet-results} reports for the clearnet
+analysis on all the Guard traffic 48.8\% of paired bursts (control 2.0\%) and 500
+of the 500 requests covered (control 4.1\%); here the same variant gives 90.8\% of
+paired bursts and 100.0\% of the requests covered (control 7.0\%). The onion service
+has more nodes on the path (a rendezvous circuit on each side), but we did not
+analyse why the pairs are more frequent, so we do not draw conclusions from the
+difference.
+
+\textbf{Conclusions:} In our private network, an attacker that watches the Guard of
+the client and the Guard of the onion service links 491 of the 500 requests (98.2\%)
+by timing alone, and pairs 84.8\% of the bursts of the client Guard, against 3.5\%
+and 2.6\% in the controls. The result does not depend on the removal of small
+frames, and it stays high when the window and the threshold change in a reasonable
+range. Since the conditions of our network favour the attacker, these numbers do
+not estimate the success of the attack on the real Tor network.

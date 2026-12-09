@@ -9,7 +9,19 @@ import requests
 import pandas as pd
 
 # --- CONFIGURATION ---
-ONION_URL = "http://hy5r6cm6om6oap2obkfx4aaculnjgg72oh6zrvjjy5psdx3ucnmgxsqd.onion/"
+# Replace with the onion address of YOUR network (it changes when the containers are recreated)
+# (run_onion.py reads it from the service container and passes it in the ONION_URL variable)
+ONION_URL = os.getenv(
+    "ONION_URL",
+    "http://hy5r6cm6om6oap2obkfx4aaculnjgg72oh6zrvjjy5psdx3ucnmgxsqd.onion/",
+)
+if not ONION_URL.endswith("/"):
+    ONION_URL += "/"
+
+# File served by the onion service (10 000 random bytes, see NEW_RUNS_10KB.md).
+# Every request carries a unique ID in the query string, e.g. page.bin?id=run_06_001:
+# the server log then contains the ID of each request.
+PAGE_PATH = os.getenv("PAGE_PATH", "page.bin")
 
 # run the script on the host and have exposed the Tor client port
 TOR_SOCKS_PROXY = os.getenv(
@@ -24,17 +36,14 @@ except ValueError as exc:
 if NUM_REQUESTS < 1:
     raise ValueError("NUM_REQUESTS must be a positive integer")
 
-MIN_SLEEP = 2.0
-MAX_SLEEP = 5.0
-RUN_ID = os.getenv("RUN_ID")
-if not RUN_ID:
-    raise ValueError("Set RUN_ID, e.g. RUN_ID=run_01")
+MIN_SLEEP = float(os.getenv("MIN_SLEEP", "2.0"))
+MAX_SLEEP = float(os.getenv("MAX_SLEEP", "5.0"))
+RUN_ID = os.getenv("RUN_ID", "run_08")
 if not re.fullmatch(r"[A-Za-z0-9_-]+", RUN_ID):
     raise ValueError("RUN_ID may contain only letters, numbers, underscores, and hyphens")
 
-OUTPUT_FILE = (
-    Path(__file__).resolve().parent / "results" / RUN_ID / "client_requests_log.csv"
-)
+RESULTS_DIR = Path(os.getenv("RESULTS_DIR", Path(__file__).resolve().parent / "results"))
+OUTPUT_FILE = RESULTS_DIR / RUN_ID / "client_requests_log.csv"
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -52,10 +61,11 @@ def generate_traffic():
     logging.info("Run ID: %s | Requests: %s", RUN_ID, NUM_REQUESTS)
 
     session = requests.Session()
-    session.proxies = {
-        "http": TOR_SOCKS_PROXY,
-        "https": TOR_SOCKS_PROXY,
-    }
+    if TOR_SOCKS_PROXY:   # an empty TOR_SOCKS_PROXY means "no proxy" (only useful for local tests)
+        session.proxies = {
+            "http": TOR_SOCKS_PROXY,
+            "https": TOR_SOCKS_PROXY,
+        }
 
     session.headers.update({
         "User-Agent": (
@@ -71,9 +81,12 @@ def generate_traffic():
         start_unix = time.time()
         start_perf = time.perf_counter()
 
+        request_tag = f"{RUN_ID}_{i:03d}"
+        url = f"{ONION_URL}{PAGE_PATH}?id={request_tag}"
+
         try:
-            logging.info("[%s/%s] Sending request...", i, NUM_REQUESTS)
-            response = session.get(ONION_URL, timeout=30)
+            logging.info("[%s/%s] Sending request %s...", i, NUM_REQUESTS, request_tag)
+            response = session.get(url, timeout=30)
             response.raise_for_status()
 
             end_unix = time.time()
@@ -88,6 +101,7 @@ def generate_traffic():
 
             log_data.append({
                 "request_id": i,
+                "request_tag": request_tag,
                 "timestamp_start": start_unix,
                 "timestamp_end": end_unix,
                 "latency_sec": latency,
@@ -106,6 +120,7 @@ def generate_traffic():
 
             log_data.append({
                 "request_id": i,
+                "request_tag": request_tag,
                 "timestamp_start": start_unix,
                 "timestamp_end": end_unix,
                 "latency_sec": latency,
