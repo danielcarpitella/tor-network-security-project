@@ -155,7 +155,7 @@ Conflux è attivo di default da Tor 0.4.8. Il client può costruire due circuiti
 
 La soglia di 1.000 byte resta quella dell'analisi onion. Con la pagina attuale di circa 30 byte, sul tratto exit–server, cioè HTTP in chiaro, nessun burst raggiungerebbe la soglia. Una pagina da 10 KB produce invece un burst di risposta ben sopra la soglia.
 
-- **Effetto sul confronto con onion.** Elena usava una pagina di pochi byte (`Hello Tor`) e osservava due guard, dove il traffico viaggia in celle Tor da circa 500 byte. Una pagina più grande produce burst più grandi e più numerosi, quindi più richieste superano la soglia. Nel suo report tutte le 71 richieste scoperte su 500 lo sono proprio per la soglia di 1.000 byte (sezione 4.5 del [report onion](../onion-correlation/ONION_CORRELATION_REPORT.md)).
+- **Effetto sul confronto con onion.** Elena usava una pagina di pochi byte (`Hello Tor`) e osservava due guard, dove il traffico viaggia in celle Tor da circa 500 byte. Una pagina più grande produce burst più grandi e più numerosi, quindi più richieste superano la soglia. Nel suo report tutte le 71 richieste scoperte su 500 lo sono proprio per la soglia di 1.000 byte (sezione 4.5 del [report onion](../onion-correlation/PageSmall/ONION_CORRELATION_REPORT.md)).
 - **Da dichiarare nel report.** Una copertura clearnet più alta di quella onion può dipendere in parte dalla pagina e non dallo scenario. La stessa pagina usata in entrambi gli scenari renderebbe il confronto diretto. Lo scenario onion offre già il file `10k.bin` (`shared-base/lab.sh onion-web`).
 
 ### 5. Cinque run e controllo cross-run
@@ -359,6 +359,11 @@ Verificato il 1° dicembre 2026 sugli eventi `CIRC` e `STREAM` di `circuit_event
 - **B.2, conflux.** Risposte su `dasikrbniw`/`daythqtcja`: 94/6, 49/51, 0/100, 58/42, 75/25. 183 richieste su 500 hanno celle di dati su due guard. In tutte e 183 il traffico sull'altro guard comincia prima della risposta, e in 176 va solo dal client al guard, di solito 1.216 byte (le due celle della richiesta): la richiesta parte su una gamba e la risposta torna sull'altra.
 - **B.3, sensibilità agli ACK.** Senza i frame sotto i 100 byte, sul lato exit ogni risposta forma esattamente un burst (500 invece di 998) e i burst del guard scendono da 986 a 700. Sul percorso effettivo i burst del guard senza coppia scendono da 179 (18,2%) a 25 (3,6%): conferma su tutti i run il conteggio fatto sul solo run_01, cioè che la causa principale sono gli ACK. Copertura sul percorso effettivo 499/500 (controllo 3,9%). Nodi osservati: coperte da 378 a 462 (controllo 3,2%), con i numeri per run già visti nell'anteprima (93, 100, 100, 70, 99).
 - **B.4, verifica sulla parte A.2.** Con tutto il traffico del guard, 824 dei 998 burst dell'exit si abbinano solo a burst del guard sui collegamenti con altri relay, 174 con un burst del collegamento guard–client; controllo 4,2%. I relay sono i middle delle gambe, ma anche l'exit e l'altro guard: in alcune coppie conflux un guard fa anche da middle dell'altra gamba (per esempio `daythqtcja → dasikrbniw → exitvaqtnywn`, dagli eventi dei circuiti). La spiegazione della parte A regge, con questa precisazione: «collegamenti con altri relay», non solo «con il middle».
+
+### Confronto con onion nel report
+
+- **14 dicembre 2026.** Elena ha rifatto l'esperimento onion con la pagina da 10 KB e lo stesso disegno del clearnet (push del 9 dicembre): cattura su tutti i nodi, solo il collegamento Guard–endpoint, stessi parametri. I run vecchi con la pagina da 20 byte sono in `onion-correlation/PageSmall/`, e i link di questo README e del notebook ai materiali onion vecchi puntano lì. La riserva della [scelta 4](#4-pagina-da-10-kb-e-soglia-di-1000-byte) sulla dimensione della pagina non serve più.
+- **Deciso:** il confronto fra i due esperimenti resta nella sezione di Elena. La sezione clearnet del report descrive il metodo per intero e dice solo che l'esperimento onion usa lo stesso metodo e gli stessi parametri.
 
 ## Riferimenti
 
